@@ -1,1 +1,431 @@
+name: APK yap
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: "9.6.0"
+      - name: Proje dosyalarini olustur
+        run: |
+          mkdir -p app/src/main/java/com/asistan/jarvis
+          cat > settings.gradle <<'SON'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Jarvis"
+          include ":app"
+          SON
+          cat > app/build.gradle <<'SON'
+          plugins { id "com.android.application" version "9.5.3" }
+          android {
+              namespace "com.asistan.jarvis"
+              compileSdk 36
+              defaultConfig {
+                  applicationId "com.asistan.jarvis"
+                  minSdk 30
+                  targetSdk 36
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          SON
+          cat > app/src/main/AndroidManifest.xml <<'SON'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <queries>
+                  <intent><action android:name="android.speech.RecognitionService"/></intent>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              </queries>
+              <application android:label="Jarvis" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".Main" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          SON
+          cat > app/src/main/java/com/asistan/jarvis/Main.java <<'SON'
+          package com.asistan.jarvis;
 
+          import android.Manifest;
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.speech.RecognitionListener;
+          import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.view.View;
+          import android.view.WindowInsets;
+          import android.view.WindowManager;
+          import android.widget.ArrayAdapter;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.Spinner;
+          import android.widget.TextView;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.Date;
+          import java.util.Locale;
+
+          public class Main extends Activity {
+              static final String MODEL = "gemini-3.5-flash-lite";
+              static final String[] STYLE_NAMES = {"Kibar yardımcı", "Samimi arkadaş", "Esprili", "Kısa ve net"};
+              static final String[] STYLES = {
+                  "Kibar, sakin ve zeki bir özel yardımcı gibi konuş; kullanıcıya 'efendim' diye hitap et.",
+                  "Yakın bir arkadaş gibi samimi ve rahat konuş.",
+                  "Neşeli ve esprili konuş; ciddi konularda espriyi bırak.",
+                  "En fazla iki üç cümleyle net cevap ver."
+              };
+
+              final Handler ui = new Handler(Looper.getMainLooper());
+              final JSONArray history = new JSONArray();
+              SharedPreferences prefs;
+              TextToSpeech tts;
+              boolean ttsReady, talking, busy;
+              SpeechRecognizer recognizer;
+              int turn, failures;
+              TextView chat, status;
+              ScrollView scroll;
+              EditText input;
+              Button talk;
+              Spinner style;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  prefs = getSharedPreferences("jarvis", MODE_PRIVATE);
+
+                  LinearLayout root = column();
+                  Button settings = button("Ayarlar");
+                  settings.setOnClickListener(v -> askKey());
+                  style = new Spinner(this);
+                  style.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, STYLE_NAMES));
+                  style.setSelection(prefs.getInt("style", 0));
+                  status = new TextView(this);
+                  status.setText("Hazır");
+                  chat = new TextView(this);
+                  chat.setTextSize(18);
+                  chat.setTextIsSelectable(true);
+                  chat.setText("Jarvis: Merhaba, size nasıl yardımcı olabilirim?");
+                  scroll = new ScrollView(this);
+                  scroll.addView(chat);
+                  input = new EditText(this);
+                  input.setHint("Bir şey sor…");
+                  Button send = button("Gönder");
+                  send.setOnClickListener(v -> {
+                      String q = input.getText().toString();
+                      if (q.trim().isEmpty()) return;
+                      stopAll();
+                      ask(q);
+                  });
+                  talk = button("Sesli sohbeti başlat");
+                  talk.setOnClickListener(v -> {
+                      if (talking) stopAll();
+                      else startTalk();
+                  });
+
+                  root.addView(settings);
+                  root.addView(style);
+                  root.addView(status);
+                  root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+                  root.addView(input);
+                  root.addView(send);
+                  root.addView(talk);
+                  root.setOnApplyWindowInsetsListener((View v, WindowInsets insets) -> {
+                      android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                      v.setPadding(i.left + 32, i.top + 16, i.right + 32, i.bottom + 16);
+                      return insets;
+                  });
+                  setContentView(root);
+
+                  tts = new TextToSpeech(this, result -> {
+                      if (result != TextToSpeech.SUCCESS) return;
+                      tts.setLanguage(new Locale("tr", "TR"));
+                      tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                          @Override public void onStart(String id) {}
+                          @Override public void onDone(String id) { ui.post(() -> spoken(id)); }
+                          @Override public void onError(String id) { ui.post(() -> spoken(id)); }
+                      });
+                      ttsReady = true;
+                  });
+
+                  if (prefs.getString("key", "").isEmpty()) askKey();
+              }
+
+              LinearLayout column() {
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  return l;
+              }
+
+              Button button(String text) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setAllCaps(false);
+                  return b;
+              }
+
+              void askKey() {
+                  stopAll();
+                  LinearLayout box = column();
+                  EditText key = new EditText(this);
+                  key.setHint("Gemini API anahtarı");
+                  key.setText(prefs.getString("key", ""));
+                  EditText model = new EditText(this);
+                  model.setHint("Model adı");
+                  model.setText(prefs.getString("model", MODEL));
+                  box.addView(key);
+                  box.addView(model);
+                  new AlertDialog.Builder(this)
+                      .setTitle("Ayarlar")
+                      .setMessage("Ücretsiz anahtarı aistudio.google.com adresinden alabilirsin.")
+                      .setView(box)
+                      .setPositiveButton("Kaydet", (d, w) -> prefs.edit()
+                          .putString("key", key.getText().toString().trim())
+                          .putString("model", model.getText().toString().trim())
+                          .apply())
+                      .setNegativeButton("Vazgeç", null)
+                      .show();
+              }
+
+              void startTalk() {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+                      return;
+                  }
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      status.setText("Telefonda konuşma tanıma yok. Google uygulamasını güncelle.");
+                      return;
+                  }
+                  stopAll();
+                  talking = true;
+                  failures = 0;
+                  talk.setText("Sesli sohbeti bitir");
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  listen();
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+                  if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startTalk();
+                  else status.setText("Mikrofon izni verilmedi. Telefon ayarlarından izin ver.");
+              }
+
+              void closeRecognizer() {
+                  if (recognizer != null) {
+                      recognizer.destroy();
+                      recognizer = null;
+                  }
+              }
+
+              void stopAll() {
+                  turn++;
+                  talking = false;
+                  busy = false;
+                  ui.removeCallbacksAndMessages(null);
+                  closeRecognizer();
+                  if (tts != null) tts.stop();
+                  getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  talk.setText("Sesli sohbeti başlat");
+                  status.setText("Hazır");
+              }
+
+              void listen() {
+                  if (!talking || busy) return;
+                  closeRecognizer();
+                  recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                  recognizer.setRecognitionListener(new RecognitionListener() {
+                      @Override public void onReadyForSpeech(Bundle b) { status.setText("Dinliyorum…"); }
+                      @Override public void onBeginningOfSpeech() {}
+                      @Override public void onRmsChanged(float v) {}
+                      @Override public void onBufferReceived(byte[] b) {}
+                      @Override public void onEndOfSpeech() {}
+                      @Override public void onPartialResults(Bundle b) {}
+                      @Override public void onEvent(int type, Bundle b) {}
+                      @Override public void onResults(Bundle b) {
+                          ArrayList<String> said = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                          failures = 0;
+                          if (said == null || said.isEmpty() || said.get(0).trim().isEmpty()) ui.postDelayed(() -> listen(), 300);
+                          else ask(said.get(0));
+                      }
+                      @Override public void onError(int error) {
+                          boolean silence = error == SpeechRecognizer.ERROR_NO_MATCH
+                              || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
+                          if (!silence && ++failures > 3) {
+                              stopAll();
+                              status.setText("Dinleme hatası: " + error);
+                          } else {
+                              ui.postDelayed(() -> listen(), 500);
+                          }
+                      }
+                  });
+                  Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR");
+                  recognizer.startListening(intent);
+              }
+
+              void say(String line) {
+                  chat.append("\n\n" + line);
+                  scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+              }
+
+              void ask(String question) {
+                  String q = question.trim();
+                  if (q.isEmpty() || busy) return;
+                  String key = prefs.getString("key", "");
+                  if (key.isEmpty()) {
+                      askKey();
+                      return;
+                  }
+                  prefs.edit().putInt("style", style.getSelectedItemPosition()).apply();
+                  String model = prefs.getString("model", MODEL);
+                  String system = "Sen Jarvis adlı kişisel asistansın. Türkçe, kısa ve düz metinle cevap ver; markdown kullanma. "
+                      + "Telefonda alarm kurma, arama yapma veya uygulama açma yeteneğin yok. "
+                      + STYLES[style.getSelectedItemPosition()] + " Şu an: " + new Date();
+                  busy = true;
+                  closeRecognizer();
+                  int mine = ++turn;
+                  input.setText("");
+                  say("Sen: " + q);
+                  status.setText("Düşünüyorum…");
+                  String body;
+                  try {
+                      JSONArray contents = new JSONArray();
+                      int start = Math.max(0, history.length() - 12);
+                      for (int i = start; i < history.length(); i++) contents.put(history.get(i));
+                      contents.put(message("user", q));
+                      body = new JSONObject()
+                          .put("system_instruction", new JSONObject().put("parts", parts(system)))
+                          .put("contents", contents)
+                          .toString();
+                  } catch (Exception e) {
+                      fail(e.getMessage());
+                      return;
+                  }
+                  new Thread(() -> {
+                      try {
+                          String answer = request(model, key, body);
+                          ui.post(() -> answered(mine, q, answer));
+                      } catch (Exception e) {
+                          ui.post(() -> {
+                              if (mine == turn) fail(e.getMessage());
+                          });
+                      }
+                  }).start();
+              }
+
+              static JSONArray parts(String text) throws Exception {
+                  return new JSONArray().put(new JSONObject().put("text", text));
+              }
+
+              static JSONObject message(String role, String text) throws Exception {
+                  return new JSONObject().put("role", role).put("parts", parts(text));
+              }
+
+              static String request(String model, String key, String body) throws Exception {
+                  URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
+                  HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                  c.setConnectTimeout(15000);
+                  c.setReadTimeout(60000);
+                  c.setRequestMethod("POST");
+                  c.setRequestProperty("Content-Type", "application/json");
+                  c.setRequestProperty("x-goog-api-key", key);
+                  c.setDoOutput(true);
+                  try (OutputStream out = c.getOutputStream()) {
+                      out.write(body.getBytes(StandardCharsets.UTF_8));
+                  }
+                  int code = c.getResponseCode();
+                  if (code == 429) throw new Exception("Ücretsiz kullanım sınırı doldu, biraz sonra dene.");
+                  if (code != 200) throw new Exception("Sunucu hatası " + code + ". Anahtarı ve model adını kontrol et.");
+                  String text;
+                  try (InputStream in = c.getInputStream()) {
+                      text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                  }
+                  JSONArray list = new JSONObject(text).getJSONArray("candidates")
+                      .getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+                  StringBuilder answer = new StringBuilder();
+                  for (int i = 0; i < list.length(); i++) {
+                      JSONObject p = list.getJSONObject(i);
+                      if (!p.optBoolean("thought")) answer.append(p.optString("text"));
+                  }
+                  if (answer.length() == 0) throw new Exception("Boş cevap geldi.");
+                  return answer.toString();
+              }
+
+              void answered(int mine, String q, String answer) {
+                  if (mine != turn) return;
+                  try {
+                      history.put(message("user", q));
+                      history.put(message("model", answer));
+                  } catch (Exception e) {
+                      fail(e.getMessage());
+                      return;
+                  }
+                  say("Jarvis: " + answer);
+                  String id = String.valueOf(mine);
+                  String text = answer.length() > 3900 ? answer.substring(0, 3900) : answer;
+                  status.setText("Konuşuyorum…");
+                  if (!ttsReady || tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) spoken(id);
+              }
+
+              void spoken(String id) {
+                  if (!id.equals(String.valueOf(turn))) return;
+                  busy = false;
+                  status.setText("Hazır");
+                  if (talking) ui.postDelayed(() -> listen(), 400);
+              }
+
+              void fail(String message) {
+                  stopAll();
+                  say("Hata: " + message);
+              }
+
+              @Override
+              protected void onStop() {
+                  super.onStop();
+                  stopAll();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (tts != null) tts.shutdown();
+                  super.onDestroy();
+              }
+          }
+          SON
+      - name: APK derle
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Jarvis-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
