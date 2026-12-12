@@ -1,0 +1,154 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Jarvis asistanım</title>
+<meta name="claude:search" content="Türkçe sesli ve yazılı kişisel yapay zeka asistanı. Soru sorulur, cevap ekranda okunur ve istenirse sesli söylenir. Jarvis tarzı cep asistanı.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Düzen: üstte ses çubukları ve durum, ortada konuşma, altta yazı ve mikrofon */
+:root{color-scheme:dark;--bg:#0b1420;--panel:#142235;--line:#27405c;--fg:#e8f1fa;--mute:#8ea6bf;--accent:#5fd4ff;--me:#1d4a6b}
+html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,sans-serif}
+.app{height:100%;box-sizing:border-box;max-width:640px;margin:0 auto;display:flex;flex-direction:column;gap:12px;padding-block:14px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1{font-size:20px;margin:0;letter-spacing:.04em}
+button{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-height:44px}
+button:disabled{opacity:.45}
+button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tools{display:flex;gap:8px}
+.style{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:14px}
+select{flex:1;min-width:0;font:inherit;font-size:16px;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-height:44px}
+.wave{display:flex;justify-content:center;align-items:center;gap:5px;height:40px}
+.wave i{width:5px;height:6px;border-radius:3px;background:var(--accent);transition:height .2s}
+.busy .wave i{animation:w .9s ease-in-out infinite alternate}
+.wave i:nth-child(3n){animation-delay:-.3s}.wave i:nth-child(3n+1){animation-delay:-.6s}
+@keyframes w{to{height:36px}}
+@media(prefers-reduced-motion:reduce){.busy .wave i{animation:none;height:20px}}
+#status{text-align:center;color:var(--mute);font-size:14px;margin:0}
+#log{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.m{max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel)}
+.m.user{align-self:flex-end;background:var(--me)}
+.m.assistant{align-self:flex-start}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+form{display:flex;gap:8px}
+input{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+</style>
+<div class="app" id="app">
+  <header>
+    <h1>JARVIS</h1>
+    <div class="tools">
+      <button id="voice" type="button" aria-pressed="true">Sesli cevap</button>
+      <button id="clear" type="button">Temizle</button>
+    </div>
+  </header>
+  <label class="style">Konuşma tarzı
+    <select id="style">
+      <option value="usak">Kibar yardımcı ("efendim")</option>
+      <option value="samimi">Samimi arkadaş</option>
+      <option value="esprili">Esprili</option>
+      <option value="kisa">Kısa ve net</option>
+    </select>
+  </label>
+  <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <p id="status" role="status">Hazırlanıyor…</p>
+  <div id="log" aria-live="polite"></div>
+  <div class="chips" id="chips">
+    <button type="button">Bana bir fıkra anlat</button>
+    <button type="button">Bugünümü planlamama yardım et</button>
+    <button type="button">İngilizce pratik yapalım</button>
+  </div>
+  <button id="talk" type="button" aria-pressed="false">Sesli sohbeti başlat</button>
+  <form id="form">
+    <button id="mic" type="button" hidden>Konuş</button>
+    <input id="text" autocomplete="off" placeholder="Bir şey sor…" aria-label="Mesajın">
+    <button id="send" disabled>Gönder</button>
+  </form>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const KEY="jarvis-sohbet";
+const STYLES={usak:"Üslubun kibar, sakin ve zeki bir özel yardımcı gibi olsun; kullanıcıya 'efendim' diye hitap et, ara sıra ince bir espri yap.",samimi:"Üslubun yakın bir arkadaş gibi samimi ve rahat olsun; 'sen' diye hitap et.",esprili:"Üslubun neşeli ve esprili olsun; ciddi konularda espriyi bırak.",kisa:"En fazla iki üç cümleyle, lafı uzatmadan, net cevap ver."};
+try{const s=localStorage.getItem("jarvis-tarz");if(Object.hasOwn(STYLES,s))$("style").value=s}catch(e){}
+$("style").onchange=()=>{try{localStorage.setItem("jarvis-tarz",$("style").value)}catch(e){}};
+let history=[],sample=null,busy=false,voice=true,dict=null,listening=false,talk=false,speaking=false,muteUntil=0,turn=0,pause,said="";
+try{history=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(history.slice(-40)))}catch(e){}};
+const status=t=>$("status").textContent=t;
+const setBusy=b=>$("app").classList.toggle("busy",b);
+function bubble(role,text){const d=document.createElement("div");d.className="m "+role;d.textContent=text;$("log").append(d);$("log").scrollTop=1e9;return d}
+function render(){$("log").textContent="";if(!history.length)bubble("assistant","Merhaba, ben Jarvis. Sana nasıl yardımcı olabilirim?");history.forEach(m=>bubble(m.role,m.content));$("chips").hidden=history.length>0}
+function hush(){turn++;speaking=false;if(window.speechSynthesis)speechSynthesis.cancel();setBusy(busy)}
+function idleStatus(){status(talk?"Dinliyorum… konuşabilirsin":"Hazır")}
+function speak(t){
+  if(!voice||!window.speechSynthesis){idleStatus();return}
+  hush();
+  const mine=turn,u=new SpeechSynthesisUtterance(t.replace(/[*#`_]/g,""));
+  const done=()=>{if(mine!==turn)return;turn++;speaking=false;muteUntil=Date.now()+700;setBusy(false);idleStatus()};
+  u.lang="tr-TR";u.onend=u.onerror=done;
+  speaking=true;setBusy(true);status("Konuşuyorum…");
+  speechSynthesis.speak(u);
+  setTimeout(done,4000+t.length*110);
+}
+async function ask(q){
+  q=q.trim();if(!q||busy||!sample)return;
+  busy=true;$("send").disabled=true;$("chips").hidden=true;
+  hush();clearTimeout(pause);said="";
+  if(!history.length)$("log").textContent="";
+  history.push({role:"user",content:q});bubble("user",q);$("text").value="";
+  const out=bubble("assistant","…");setBusy(true);status("Düşünüyorum…");
+  const msgs=history.slice(-12).map(m=>({role:m.role,content:m.content}));
+  while(msgs[0].role!=="user")msgs.shift();
+  msgs[0].content="Sen Jarvis adlı kişisel asistansın. Kullanıcının dilinde (varsayılan Türkçe), kısa ve düz metinle cevap ver; markdown kullanma. "+STYLES[$("style").value]+" Önceki cevapların başka bir tarzdaysa bile şimdi bu tarzı kullan. Telefonda alarm kurma, arama yapma veya uygulama açma yeteneğin yok; istenirse bunu açıkça söyle. Şu anki tarih ve saat: "+new Date().toLocaleString("tr-TR")+".\n\nKullanıcı: "+msgs[0].content;
+  try{
+    const r=await sample(msgs,{cache:false,onText:({text})=>{out.textContent=text;$("log").scrollTop=1e9}});
+    out.textContent=r.text;history.push({role:"assistant",content:r.text});save();
+    setBusy(false);speak(r.text);
+  }catch(e){
+    history.pop();setBusy(false);$("text").value=q;
+    out.textContent=e&&e.code==="not_granted"?"Yapay zekayı kullanma izni verilmedi. Sayfanın izinler menüsünden izin ver.":e&&e.code==="rate_limited"?"Şu an kullanım sınırına takıldık. Biraz sonra tekrar dene.":"Cevap alınamadı. Bağlantını kontrol edip tekrar gönder.";
+    status("Cevap alınamadı");
+  }
+  busy=false;$("send").disabled=false;
+}
+$("form").onsubmit=e=>{e.preventDefault();ask($("text").value)};
+$("chips").onclick=e=>{if(e.target.tagName==="BUTTON")ask(e.target.textContent)};
+$("voice").onclick=()=>{voice=!voice;$("voice").setAttribute("aria-pressed",voice);if(!voice){hush();if(!busy)idleStatus()}};
+$("clear").onclick=()=>{if(busy)return;history=[];save();hush();render()};
+render();
+(async()=>{
+  const c=window.claude;
+  let note;
+  const tell=t=>{status(t);if(!note||!note.isConnected)note=bubble("assistant",t);else note.textContent=t;$("log").scrollTop=1e9};
+  $("talk").onclick=()=>tell("Sesli dinleme henüz hazır değil. Birkaç saniye sonra tekrar dokun.");
+  sample=c?await c.use("sample"):null;
+  if(sample){$("send").disabled=false;status("Hazır")}else status("Bu görünümde yapay zeka kullanılamıyor. Sayfayı Claude hesabınla açmayı dene.");
+  dict=c?await c.use("dictation"):null;
+  if(!dict){$("talk").onclick=()=>tell("Sesli dinleme burada açılamıyor. Sayfayı Chrome'da claude.ai'ye giriş yaparak aç. O zamana kadar klavyendeki mikrofonu kullanabilirsin.");return}
+  $("mic").hidden=false;$("talk").hidden=false;
+  const deaf=()=>talk&&(busy||speaking||Date.now()<muteUntil);
+  const wait=()=>{clearTimeout(pause);if(talk)pause=setTimeout(()=>{const q=$("text").value;said="";ask(q)},2000)};
+  const showTalk=()=>{$("talk").textContent=talk?"Sesli sohbeti bitir":"Sesli sohbeti başlat";$("talk").setAttribute("aria-pressed",talk);$("mic").disabled=talk};
+  dict.onPartial(({text})=>{if(deaf())return;$("text").value=(said+" "+text).trim();wait()});
+  dict.onFinal(({text})=>{if(deaf())return;said=(said+" "+text).trim();$("text").value=said;wait()});
+  dict.onState(({state})=>{
+    const on=state==="listening";if(on===listening)return;listening=on;
+    if(!on){talk=false;clearTimeout(pause);showTalk()}
+    $("mic").textContent=on&&!talk?"Bitir":"Konuş";setBusy(on||speaking||busy);
+    if(on)status(talk?"Dinliyorum… konuşabilirsin":"Dinliyorum… bitince Bitir'e dokun");else if(!busy&&!speaking)status("Hazır");
+  });
+  const listen=async()=>{
+    hush();said="";$("text").value="";
+    try{await dict.start()}catch(e){talk=false;showTalk();status("Mikrofon açılamadı. Klavyendeki mikrofonu kullanabilirsin.")}
+  };
+  $("mic").onclick=async()=>{
+    if(listening){await dict.stop();ask($("text").value)}else listen();
+  };
+  $("talk").onclick=async()=>{
+    if(talk){talk=false;clearTimeout(pause);showTalk();hush();await dict.stop();said="";$("text").value="";return}
+    if(!sample){tell("Yapay zeka bu görünümde kullanılamıyor, bu yüzden sesli sohbet başlayamıyor.");return}
+    if(listening)await dict.stop();
+    talk=true;voice=true;$("voice").setAttribute("aria-pressed",true);showTalk();listen();
+  };
+})();
+</script>
+
+</body></html>
